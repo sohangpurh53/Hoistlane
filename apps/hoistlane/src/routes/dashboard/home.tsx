@@ -1,0 +1,110 @@
+import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
+import { DashboardTabs } from "~/components/dashboard/home/dashboard-tabs";
+import { CloudOnboarding } from "~/components/dashboard/onboarding/cloud/cloud-onboarding";
+import {
+	clearOnboardingActive,
+	isOnboardingActive,
+	markOnboardingActive,
+} from "~/components/dashboard/onboarding/onboarding-lock";
+import { OnboardingWizard } from "~/components/dashboard/onboarding/onboarding-wizard";
+import { pageTitle } from "~/lib/head";
+import { isOnboardingScreen } from "~/lib/onboarding";
+import { api } from "~/utils/api";
+
+export const Route = createFileRoute("/dashboard/home")({
+	validateSearch: (
+		search: Record<string, unknown>,
+	): { onboarding?: string; tab?: string; subtab?: string } => ({
+		onboarding:
+			typeof search.onboarding === "string" ? search.onboarding : undefined,
+		tab: typeof search.tab === "string" ? search.tab : undefined,
+		subtab: typeof search.subtab === "string" ? search.subtab : undefined,
+	}),
+	beforeLoad: ({ search }) => {
+		if (search.tab === "domains") {
+			throw redirect({ to: "/dashboard/domains", search: { tab: "all" } });
+		}
+		if (search.tab === "deployments") {
+			throw redirect({
+				to: "/dashboard/deployments",
+				search: search.subtab === "queue" ? { tab: "queue" } : {},
+			});
+		}
+	},
+	head: ({ matches }) => pageTitle(matches, "Dashboard"),
+	loader: async ({ context }) => {
+		await Promise.all([
+			context.trpc.settings.isCloud.prefetch(),
+			context.trpc.user.get.prefetch(),
+			context.trpc.project.onboardingStatus.prefetch(),
+		]);
+	},
+	component: Home,
+});
+
+function Home() {
+	const navigate = useNavigate();
+	const { onboarding, tab } = Route.useSearch();
+	const { data } = api.project.onboardingStatus.useQuery();
+	const { data: isCloud } = api.settings.isCloud.useQuery();
+	const { data: permissions } = api.user.getPermissions.useQuery();
+	const canCreateServers = !!permissions?.server.create;
+	const { data: servers } = api.server.withSSHKey.useQuery(undefined, {
+		enabled: isCloud === true,
+	});
+	const needsServer =
+		isCloud === true && canCreateServers && servers?.length === 0;
+	const utils = api.useUtils();
+	const { mutateAsync: completeOnboarding } =
+		api.project.completeOnboarding.useMutation();
+	const [showWizard, setShowWizard] = useState<boolean | null>(null);
+	const [wizardStep, setWizardStep] = useState<string | null>(null);
+
+	useEffect(() => {
+		if (showWizard === null && data) {
+			const onboarding = isOnboardingActive() || data.shouldShowOnboarding;
+			setShowWizard(onboarding || data.requiresPlan);
+			if (onboarding) markOnboardingActive();
+		}
+	}, [data, showWizard]);
+
+	// Email links land here with ?onboarding=connect|resume to reopen the setup.
+	const linkedStep = onboarding ?? null;
+	useEffect(() => {
+		// Back from a cloud server checkout the server already exists while it is set up.
+		if (!linkedStep || !data || (!needsServer && linkedStep !== "cloud"))
+			return;
+		setWizardStep(
+			isOnboardingScreen(linkedStep)
+				? linkedStep
+				: (data.onboardingStep ?? "path"),
+		);
+		setShowWizard(true);
+		navigate({ to: "/dashboard/home", search: {}, replace: true });
+	}, [linkedStep, needsServer, data]);
+
+	const closeWizard = async () => {
+		await completeOnboarding();
+		await utils.project.onboardingStatus.invalidate();
+		clearOnboardingActive();
+		setWizardStep(null);
+		setShowWizard(false);
+	};
+
+	if (showWizard && isCloud) {
+		return (
+			<CloudOnboarding
+				key={wizardStep ?? "saved"}
+				initialStep={wizardStep ?? data?.onboardingStep}
+				onClose={closeWizard}
+			/>
+		);
+	}
+
+	if (showWizard) {
+		return <OnboardingWizard onClose={closeWizard} />;
+	}
+
+	return <DashboardTabs tab={tab} />;
+}

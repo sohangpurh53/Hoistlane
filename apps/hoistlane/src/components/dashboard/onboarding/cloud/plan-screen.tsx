@@ -1,0 +1,226 @@
+import { loadStripe } from "@stripe/stripe-js";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { CheckIcon } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
+import {
+	calculatePriceHobby,
+	calculatePriceStartup,
+	STARTUP_SERVERS_INCLUDED,
+} from "~/components/dashboard/settings/billing/show-billing";
+import { resetPostHog } from "~/components/shared/analytics";
+import { Button } from "~/components/ui/button";
+import { authClient } from "~/lib/auth-client";
+import { api } from "~/utils/api";
+import { OtherOrganizations } from "./other-organizations";
+import { ScreenHeading } from "./screen-heading";
+import { trackOnboarding } from "./track";
+
+const stripePromise = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
+	? loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)
+	: null;
+
+type Tier = "hobby" | "startup";
+
+const CONNECT_PLANS: {
+	tier: Tier;
+	name: string;
+	description: string;
+	features: string[];
+	recommended?: boolean;
+}[] = [
+	{
+		tier: "hobby",
+		name: "Hobby",
+		description: "For individual developers",
+		features: [
+			"Setup 1 server",
+			"Unlimited apps & databases",
+			"2 environments",
+			"Community support",
+		],
+	},
+	{
+		tier: "startup",
+		name: "Startup",
+		description: "For small to mid-size teams",
+		recommended: true,
+		features: [
+			`Setup up to ${STARTUP_SERVERS_INCLUDED} servers`,
+			"Unlimited users & environments",
+			"Basic RBAC + 2FA",
+			"Email & chat support",
+		],
+	},
+];
+
+export const PlanScreen = () => {
+	const navigate = useNavigate();
+	const queryClient = useQueryClient();
+	const { data: status } = api.project.onboardingStatus.useQuery();
+	const canManageBilling = status?.canManageBilling === true;
+
+	const [isAnnual, setIsAnnual] = useState(false);
+	const [loading, setLoading] = useState<string | null>(null);
+
+	const { data: products } = api.stripe.getProducts.useQuery(undefined, {
+		enabled: canManageBilling,
+	});
+	const { mutateAsync: createCheckoutSession } =
+		api.stripe.createCheckoutSession.useMutation();
+
+	const handleConnectCheckout = async (tier: Tier) => {
+		const productId =
+			tier === "hobby" ? products?.hobbyProductId : products?.startupProductId;
+		if (!productId) return;
+		trackOnboarding("plan_chosen", {
+			plan: tier,
+			source: "onboarding",
+			interval: isAnnual ? "year" : "month",
+		});
+		setLoading(tier);
+		try {
+			const stripe = await stripePromise;
+			const session = await createCheckoutSession({
+				tier,
+				productId,
+				serverQuantity: tier === "startup" ? STARTUP_SERVERS_INCLUDED : 1,
+				isAnnual,
+				fromOnboarding: true,
+			});
+			await stripe?.redirectToCheckout({ sessionId: session.sessionId });
+		} catch {
+			toast.error("Error starting checkout");
+			setLoading(null);
+		}
+	};
+
+	const signOut = async () => {
+		await authClient.signOut();
+		resetPostHog();
+		queryClient.clear();
+		await navigate({ to: "/" });
+	};
+
+	const signOutLink = (
+		<button
+			type="button"
+			onClick={signOut}
+			className="w-fit text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground"
+		>
+			Sign out
+		</button>
+	);
+
+	if (status && !canManageBilling) {
+		return (
+			<section className="flex flex-col gap-10">
+				<ScreenHeading eyebrow="Billing" title="This organization has no plan.">
+					Ask the owner or an admin to choose a plan in Settings → Billing.
+				</ScreenHeading>
+				<OtherOrganizations />
+				{signOutLink}
+			</section>
+		);
+	}
+
+	return (
+		<section className="flex flex-col gap-8">
+			<ScreenHeading eyebrow="Get started" title="Choose a plan." />
+
+			<div className="flex flex-col gap-6 rounded-2xl border p-6">
+				<div className="flex flex-wrap items-center justify-between gap-4">
+					<span className="font-medium">Plan</span>
+					<div className="flex rounded-lg border p-1">
+						<Button
+							size="sm"
+							variant={isAnnual ? "ghost" : "secondary"}
+							onClick={() => setIsAnnual(false)}
+						>
+							Monthly
+						</Button>
+						<Button
+							size="sm"
+							variant={isAnnual ? "secondary" : "ghost"}
+							onClick={() => setIsAnnual(true)}
+						>
+							Yearly (20% off)
+						</Button>
+					</div>
+				</div>
+				<div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+					{CONNECT_PLANS.map((plan) => {
+						const price =
+							plan.tier === "hobby"
+								? calculatePriceHobby(1, isAnnual)
+								: calculatePriceStartup(STARTUP_SERVERS_INCLUDED, isAnnual);
+						const productId =
+							plan.tier === "hobby"
+								? products?.hobbyProductId
+								: products?.startupProductId;
+						return (
+							<div
+								key={plan.tier}
+								className="flex flex-col justify-between gap-6 rounded-2xl border p-6"
+							>
+								<div className="flex flex-col gap-1">
+									<div className="flex items-center gap-2">
+										<span className="font-medium">{plan.name}</span>
+										{plan.recommended && (
+											<span className="rounded-full bg-success px-2.5 py-0.5 text-xs font-semibold text-background">
+												Recommended
+											</span>
+										)}
+									</div>
+									<span className="text-sm text-muted-foreground">
+										{plan.description}
+									</span>
+									<span className="mt-3 text-3xl font-semibold tabular-nums">
+										${price.toFixed(2)}
+										<span className="text-sm font-normal text-muted-foreground">
+											{isAnnual ? " /yr" : " /mo"}
+										</span>
+									</span>
+									<ul className="mt-3 flex flex-col gap-1.5">
+										{plan.features.map((feature) => (
+											<li
+												key={feature}
+												className="flex items-center gap-2 text-sm text-muted-foreground"
+											>
+												<CheckIcon className="size-3.5 shrink-0" />
+												{feature}
+											</li>
+										))}
+									</ul>
+								</div>
+								<Button
+									isLoading={loading === plan.tier}
+									disabled={loading !== null || !productId}
+									onClick={() => handleConnectCheckout(plan.tier)}
+								>
+									Subscribe
+								</Button>
+							</div>
+						);
+					})}
+				</div>
+			</div>
+
+			<p className="text-sm text-muted-foreground">
+				Agency or certified partner?{" "}
+				<a
+					href="https://github.com/sohangpurh53/Hoistlane/issues"
+					target="_blank"
+					rel="noreferrer"
+					className="font-medium text-foreground underline underline-offset-4"
+				>
+					Contact the partner team
+				</a>
+			</p>
+
+			<OtherOrganizations />
+			{signOutLink}
+		</section>
+	);
+};

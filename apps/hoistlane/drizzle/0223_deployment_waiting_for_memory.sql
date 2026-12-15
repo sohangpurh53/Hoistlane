@@ -1,0 +1,1 @@
+ALTER TABLE "deployment" ADD COLUMN "waitingForMemory" boolean DEFAULT false NOT NULL;
