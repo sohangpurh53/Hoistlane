@@ -7,6 +7,9 @@
 </div>
 <br />
 
+https://github.com/user-attachments/assets/6c02183a-4f93-48c5-8cb3-343187b35368
+
+
 Hoistlane is a free, self-hostable Platform as a Service (PaaS) that simplifies the deployment and management of applications, databases, and servers. It runs on your own VPS on top of Docker and Traefik.
 
 ## Built on Dokploy
